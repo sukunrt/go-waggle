@@ -3,6 +3,7 @@ module github.com/sukunrt/go-waggle
 go 1.26.0
 
 require (
+	github.com/golang/snappy v1.0.0
 	github.com/libp2p/go-libp2p v0.49.0
 	github.com/marcopolo/simnet v0.0.7
 	github.com/quic-go/quic-go v0.60.0
