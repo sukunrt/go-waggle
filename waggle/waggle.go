@@ -772,7 +772,7 @@ func (s *streamSender) sendLoop() {
 func (t *Topic) recvLoop(p conn.PeerID, s conn.Stream) {
 	defer s.ResetWithError(conn.StreamErrorCodeUndecided)
 
-	buf := make([]byte, maxMessageLength)
+	var buf []byte
 	br := &byteReader{r: s}
 	for {
 		length, err := binary.ReadUvarint(br)
@@ -781,6 +781,9 @@ func (t *Topic) recvLoop(p conn.PeerID, s conn.Stream) {
 		}
 		if length > maxMessageLength {
 			return // maybe just drop the message?
+		}
+		if uint64(cap(buf)) < length {
+			buf = make([]byte, length)
 		}
 		buf = buf[:length]
 		if _, err := io.ReadFull(s, buf); err != nil {
