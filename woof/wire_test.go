@@ -22,11 +22,10 @@ func randBytes(seed uint64, n int) []byte {
 func TestConstants(t *testing.T) {
 	require.Equal(t, 16384, MaxProofChunkSize)
 	require.Equal(t, 197, proofChunkFixedSize)
-	require.Equal(t, 23276, MaxPieceLength)
+	require.Equal(t, 118993, MaxPieceLength)
 	require.Equal(t, MaxCompressedLen(MaxPieceLength)+1024, MaxMessageSize)
 	require.Equal(t, snappy.MaxEncodedLen(MaxPieceLength), MaxCompressedLen(MaxPieceLength))
-	// SignedAggregateAndProof bound less the proof and its offset, plus the root.
-	require.Equal(t, 1_055_231-(1_048_576+4)+32, MaxSignedAggregateHeaderSize)
+	require.Equal(t, 100*1024, MaxSignedAggregateHeaderSize)
 }
 
 func TestAggregateIDCodec(t *testing.T) {

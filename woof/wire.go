@@ -18,8 +18,9 @@ const (
 	MaxStarkProofSize = 1 << 20
 	// MaxProofChunkSize is MAX_PROOF_CHUNK_SIZE.
 	MaxProofChunkSize = MaxStarkProofSize / TotalProofChunks
-	// MaxSignedAggregateHeaderSize is MAX_SIGNED_AGGREGATE_HEADER_SIZE.
-	MaxSignedAggregateHeaderSize = 6683
+	// MaxSignedAggregateHeaderSize is above MAX_SIGNED_AGGREGATE_HEADER_SIZE (6683) for now, so that
+	// a merged aggregate with many claims fits.
+	MaxSignedAggregateHeaderSize = 100 * 1024
 	// AggregateIDSize is the SSZ size of an AggregateID.
 	AggregateIDSize = 48
 	// MetadataSize is the SSZ size of a ProofChunkMetadata.
