@@ -1,0 +1,790 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How Pollinate Works</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600&display=swap" rel="stylesheet">
+<style>
+:root {
+  /* Layout: one column, 1120px. Each section is one screen on a call.
+     Colour encodes the message type, and only that. */
+  --bg: #F1F3EF;
+  --surface: #FBFCFA;
+  --ink: #172022;
+  --muted: #586667;
+  --line: #D3D9D3;
+  --piece: #D89B00;
+  --avail: #0B8A80;
+  --req: #7248D1;
+  --sync: #6B7879;
+  --on-piece: #1B1500;
+  --font-display: "IBM Plex Sans Condensed", "Arial Narrow", system-ui, sans-serif;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #111617; --surface: #192021; --ink: #E6EBE8; --muted: #97A4A3; --line: #2B3536;
+    --piece: #F0B429; --avail: #35C4B8; --req: #A88AF7; --sync: #8B9898; --on-piece: #1B1500;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #111617; --surface: #192021; --ink: #E6EBE8; --muted: #97A4A3; --line: #2B3536;
+  --piece: #F0B429; --avail: #35C4B8; --req: #A88AF7; --sync: #8B9898; --on-piece: #1B1500;
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font: 17px/1.55 var(--font-body);
+}
+.wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+h1, h2, h3 { font-family: var(--font-display); font-weight: 600; line-height: 1.1; margin: 0; text-wrap: balance; }
+h1 { font-size: clamp(44px, 7vw, 72px); letter-spacing: -0.01em; }
+h2 { font-size: clamp(28px, 3.6vw, 38px); }
+h3 { font-size: 24px; }
+p { margin: 0; max-width: 66ch; }
+code, .mono { font-family: var(--font-mono); font-size: 0.9em; }
+code { background: color-mix(in srgb, var(--ink) 8%, transparent); padding: 0.05em 0.35em; border-radius: 4px; }
+a { color: inherit; }
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--req); outline-offset: 2px; }
+
+nav.top {
+  position: sticky; top: 0; z-index: 5;
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  backdrop-filter: blur(6px); border-bottom: 1px solid var(--line);
+}
+nav.top .wrap { display: flex; flex-wrap: wrap; gap: 4px 22px; align-items: baseline; padding-top: 10px; padding-bottom: 10px; }
+nav.top b { font-family: var(--font-display); font-size: 19px; margin-right: auto; }
+nav.top a { text-decoration: none; color: var(--muted); font-size: 15px; }
+nav.top a:hover { color: var(--ink); }
+
+header.hero { padding: 56px 0 36px; }
+.lede { font-size: clamp(19px, 2.2vw, 23px); line-height: 1.4; margin-top: 16px; max-width: 46ch; }
+.vocab { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin-top: 34px; padding: 0; list-style: none; }
+.vocab li { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; display: grid; grid-template-columns: 22px 1fr; gap: 4px 10px; align-items: center; align-content: start; }
+.vocab .name { font-family: var(--font-mono); font-weight: 500; font-size: 15px; }
+.vocab .desc { grid-column: 2; color: var(--muted); font-size: 15px; line-height: 1.4; }
+
+section { padding: 44px 0; border-top: 1px solid var(--line); scroll-margin-top: 48px; }
+.sec-head { display: grid; gap: 8px; margin-bottom: 24px; }
+.sec-head p { color: var(--muted); }
+
+/* glyphs: shape and colour name a message type */
+.g { display: inline-block; width: 16px; height: 16px; flex: none; }
+.g.piece { background: var(--piece); border-radius: 50%; }
+.g.avail { background: var(--avail); border-radius: 3px; height: 12px; }
+.g.req { background: var(--req); transform: rotate(45deg) scale(0.78); }
+.g.sync { border: 2.5px solid var(--sync); border-radius: 50%; }
+
+/* stepper */
+.tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; margin: 0 0 18px; list-style: none; }
+.tabs button {
+  background: transparent; border: 1px solid var(--line); border-radius: 999px;
+  padding: 6px 14px 6px 8px; cursor: pointer; display: flex; gap: 8px; align-items: center; font-size: 15px;
+}
+.tabs button .n { width: 22px; height: 22px; border-radius: 50%; background: color-mix(in srgb, var(--ink) 10%, transparent); display: grid; place-items: center; font: 500 12px var(--font-mono); }
+.tabs button[aria-current="step"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.tabs button[aria-current="step"] .n { background: var(--piece); color: var(--on-piece); }
+.stage { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(280px, 1fr); gap: 28px; align-items: start; }
+@media (max-width: 880px) { .stage { grid-template-columns: minmax(0, 1fr); } }
+figure { margin: 0; }
+.canvas { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 6px; overflow-x: auto; }
+#net { display: block; width: 100%; height: auto; min-width: 520px; color: var(--ink); }
+figcaption { color: var(--muted); font-size: 15px; margin-top: 10px; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 12px; font-size: 14px; color: var(--muted); }
+.legend span { display: inline-flex; gap: 7px; align-items: center; }
+.ctl { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; align-items: center; }
+.btn { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 8px 16px; cursor: pointer; font-weight: 500; }
+.btn:hover { border-color: var(--ink); }
+.btn.primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.btn:disabled { opacity: 0.4; cursor: default; }
+.hint { color: var(--muted); font-size: 14px; margin-left: 6px; }
+
+.note { display: grid; gap: 14px; align-content: start; }
+.note .k { font: 500 13px var(--font-mono); color: var(--muted); }
+.note p { font-size: 17px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { font: 500 14px var(--font-mono); border: 1px solid var(--line); background: var(--surface); border-radius: 6px; padding: 4px 9px; }
+.extra { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px; display: grid; gap: 8px; font-size: 14px; color: var(--muted); }
+.bits { display: flex; gap: 3px; flex-wrap: wrap; }
+.bits i { width: 14px; height: 18px; border-radius: 2px; border: 1.5px solid var(--avail); }
+.bits i.on { background: var(--avail); }
+.qrow { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.qmsg { display: flex; gap: 3px; padding: 4px; border: 1.5px solid var(--ink); border-radius: 6px; }
+.qmsg i, .qwait i { width: 13px; height: 13px; border-radius: 50%; background: var(--piece); display: block; }
+.qwait { display: flex; gap: 3px; padding: 4px; border: 1.5px dashed var(--muted); border-radius: 6px; }
+.qlab { font: 500 12px var(--font-mono); }
+
+/* svg parts */
+.edge { stroke: currentColor; stroke-opacity: 0.22; stroke-width: 1.5; }
+.node .body { fill: var(--surface); stroke: currentColor; stroke-width: 2; }
+.node.has .body { fill: var(--piece); stroke: var(--piece); }
+.node text.id { font: 600 17px var(--font-body); fill: currentColor; text-anchor: middle; dominant-baseline: central; }
+.node.has text.id { fill: var(--on-piece); }
+.node .ring { fill: none; stroke-width: 3; stroke: transparent; }
+.node.knows .ring { stroke: var(--avail); stroke-dasharray: 4 5; }
+.node.asked .ring { stroke: var(--req); }
+.node text.sub { font: 500 12.5px var(--font-mono); fill: currentColor; text-anchor: middle; }
+.timer { fill: none; stroke: var(--req); stroke-width: 5; stroke-linecap: butt; }
+.timer-bg { fill: none; stroke: var(--req); stroke-opacity: 0.22; stroke-width: 5; }
+.trail { fill: none; stroke-width: 2.5; }
+.trail.piece { stroke: var(--piece); stroke-width: 3.5; }
+.trail.avail { stroke: var(--avail); }
+.trail.req { stroke: var(--req); stroke-dasharray: 7 5; }
+.trail.sync { stroke: var(--sync); stroke-dasharray: 2 5; stroke-linecap: round; }
+.f-piece { fill: var(--piece); } .f-avail { fill: var(--avail); } .f-req { fill: var(--req); } .f-sync { fill: var(--sync); }
+.pk.sync { fill: var(--surface); stroke: var(--sync); stroke-width: 3; }
+
+/* slot model */
+.simbar { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; margin-bottom: 16px; }
+.simbar label { color: var(--muted); font-size: 15px; display: inline-flex; gap: 6px; align-items: center; }
+select { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 7px 8px; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 16px; }
+.stat { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
+.stat b { display: block; font: 600 28px/1.1 var(--font-display); font-variant-numeric: tabular-nums; }
+.stat span { color: var(--muted); font-size: 14px; }
+.wall { display: grid; grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: 10px; }
+.tile { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+.tile.super { border-color: var(--ink); border-width: 2px; padding: 7px; }
+.tile.done { background: color-mix(in srgb, var(--piece) 13%, var(--surface)); }
+.tile header { display: flex; justify-content: space-between; font: 500 12px var(--font-mono); margin-bottom: 6px; }
+.tile header span:last-child { color: var(--muted); font-variant-numeric: tabular-nums; }
+.cells { display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; }
+.cells i { aspect-ratio: 1; border-radius: 2px; background: color-mix(in srgb, var(--ink) 9%, transparent); }
+.cells i.req { background: var(--req); }
+.cells i.have { background: var(--piece); }
+.cells i.own { background: var(--piece); box-shadow: inset 0 0 0 2px var(--surface), inset 0 0 0 20px var(--ink); }
+.key { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 14px; font-size: 14px; color: var(--muted); }
+.key span { display: inline-flex; gap: 7px; align-items: center; }
+.key i { width: 13px; height: 13px; border-radius: 2px; display: inline-block; background: color-mix(in srgb, var(--ink) 9%, transparent); }
+.key i.req { background: var(--req); } .key i.have { background: var(--piece); }
+.key i.own { background: var(--ink); box-shadow: inset 0 0 0 2px var(--surface); }
+.key i.sup { background: none; border: 2px solid var(--ink); }
+
+/* tables and code */
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; display: grid; gap: 10px; align-content: start; min-width: 0; }
+.card h3 { font-size: 20px; }
+.card p { font-size: 15px; color: var(--muted); }
+pre { margin: 0; font: 13px/1.5 var(--font-mono); overflow-x: auto; }
+.tbl { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 15px; }
+th, td { text-align: left; padding: 8px 12px 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-weight: 500; color: var(--muted); font-size: 14px; }
+td.num { font-family: var(--font-mono); white-space: nowrap; }
+
+/* results */
+.res { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 16px; }
+.metric { display: grid; gap: 7px; }
+.metric + .metric { margin-top: 10px; padding-top: 14px; border-top: 1px solid var(--line); }
+.metric h4 { margin: 0; font: 500 14px var(--font-body); color: var(--muted); }
+.bar { display: grid; grid-template-columns: 112px 1fr; gap: 10px; align-items: center; font-size: 14px; }
+.bar .lab { white-space: nowrap; }
+.bar .track { position: relative; height: 20px; }
+.bar .fill { position: absolute; left: 0; top: 2px; bottom: 2px; background: color-mix(in srgb, var(--ink) 34%, transparent); border-radius: 0 3px 3px 0; min-width: 2px; }
+.bar.d2 .fill { background: color-mix(in srgb, var(--ink) 20%, transparent); }
+.bar.pol .fill { background: var(--piece); }
+.bar .val { position: absolute; top: 0; line-height: 20px; padding-left: 6px; font: 500 13px var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bar.pol .lab { font-weight: 600; }
+.mark { position: absolute; top: -3px; bottom: -3px; border-left: 1.5px dashed var(--ink); }
+.marknote { font-size: 13px; color: var(--muted); }
+footer { padding: 28px 0 60px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; }
+footer p + p { margin-top: 6px; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+
+<nav class="top" aria-label="Sections">
+  <div class="wrap">
+    <b>Pollinate</b>
+    <a href="#rules">The rules</a>
+    <a href="#slot">One slot</a>
+    <a href="#compare">Against GossipSub</a>
+    <a href="#wire">Wire format</a>
+    <a href="#results">Results</a>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap">
+    <h1>Pollinate</h1>
+    <p class="lede">A protocol to broadcast post-quantum attestations over one waggle topic. A node tells its peers which attestations it has. The peers pull the ones that they lack.</p>
+    <ul class="vocab" aria-label="The four message parts">
+      <li><span class="g piece"></span><span class="name">attestation</span><span class="desc">Attester index and XMSS signature. About 2.5 KB.</span></li>
+      <li><span class="g avail"></span><span class="name">available</span><span class="desc">Bitlist of the attestations that a node has. 250 bytes for 2,000 validators.</span></li>
+      <li><span class="g req"></span><span class="name">requests</span><span class="desc">Committee positions that a node wants from this peer.</span></li>
+      <li><span class="g sync"></span><span class="name">sync_me</span><span class="desc">Asks a peer for all of its <code>available</code> sets.</span></li>
+    </ul>
+  </div>
+</header>
+
+<section id="rules">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>The rules, one at a time</h2>
+      <p>Nine nodes and one attestation. The steps overlap in time in a real network. The drawing shows them one after the other.</p>
+    </div>
+    <ol class="tabs" id="tabs"></ol>
+    <div class="stage">
+      <figure>
+        <div class="canvas">
+          <svg id="net" viewBox="0 0 790 460" role="img" aria-label="Network of nine nodes">
+            <defs>
+              <marker id="ah-piece" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10z" class="f-piece"/></marker>
+              <marker id="ah-avail" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" class="f-avail"/></marker>
+              <marker id="ah-req" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" class="f-req"/></marker>
+              <marker id="ah-sync" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" class="f-sync"/></marker>
+            </defs>
+            <g id="l-edges"></g><g id="l-trails"></g><g id="l-nodes"></g><g id="l-packets"></g>
+          </svg>
+        </div>
+        <figcaption id="cap"></figcaption>
+        <div class="legend">
+          <span><span class="g piece"></span>attestation</span>
+          <span><span class="g avail"></span><code>available</code></span>
+          <span><span class="g req"></span><code>requests</code></span>
+          <span><span class="g sync"></span><code>sync_me</code></span>
+          <span>Filled node: has the attestation</span>
+        </div>
+        <div class="ctl">
+          <button class="btn" id="prev">Previous</button>
+          <button class="btn" id="replay">Replay</button>
+          <button class="btn primary" id="next">Next</button>
+          <span class="hint">or use the left and right arrow keys</span>
+        </div>
+      </figure>
+      <div class="note" id="note" aria-live="polite"></div>
+    </div>
+  </div>
+</section>
+
+<section id="slot">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>One slot on a small network</h2>
+      <p>A toy model of the rules above: 24 nodes, 6 peers each, one attestation from each node. Each tile is one node, and each cell is one bit of its <code>available</code> set. The model shows the behaviour. It is not a measurement.</p>
+    </div>
+    <div class="simbar">
+      <button class="btn primary" id="simplay">Play</button>
+      <button class="btn" id="simreset">Restart</button>
+      <button class="btn" id="simnew">New network</button>
+      <label for="simspeed">Speed
+        <select id="simspeed">
+          <option value="0.1">0.1×</option>
+          <option value="0.25" selected>0.25×</option>
+          <option value="0.5">0.5×</option>
+          <option value="1">1×</option>
+        </select>
+      </label>
+    </div>
+    <div class="stats">
+      <div class="stat"><b id="s-time">0.00 s</b><span>time in the slot</span></div>
+      <div class="stat"><b id="s-done">0 / 24</b><span>nodes with all attestations</span></div>
+      <div class="stat"><b id="s-copies">–</b><span>copies received for each attestation</span></div>
+      <div class="stat"><b id="s-exp">0</b><span>requests that expired</span></div>
+    </div>
+    <div class="wall" id="wall"></div>
+    <div class="key">
+      <span><i></i>not known</span>
+      <span><i class="req"></i>requested from one peer</span>
+      <span><i class="have"></i>received</span>
+      <span><i class="own"></i>own attestation</span>
+      <span><i class="sup"></i>supernode, fast uplink</span>
+      <span>Home uplink: 15 attestations per second, the same ratio as 25 Mbit/s for 2,000 attestations</span>
+    </div>
+  </div>
+</section>
+
+<section id="compare">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>Against GossipSub</h2>
+      <p>GossipSub pushes each message to every mesh peer at every hop. A PQ signature is 25 times larger than a BLS signature, so the copies fill the links of home nodes.</p>
+    </div>
+    <div class="tbl">
+      <table>
+        <thead><tr><th></th><th>GossipSub</th><th>Pollinate</th></tr></thead>
+        <tbody>
+          <tr><td>Who gets the data without a request</td><td>Each mesh peer (D = 8), at each hop</td><td>8 peers of the publisher, then 1 peer at each hop</td></tr>
+          <tr><td>How other peers learn of it</td><td>IHAVE to 6 peers at each heartbeat (700 ms)</td><td><code>available</code> bitlist to 10 peers every 50 ms</td></tr>
+          <tr><td>How other peers get it</td><td>IWANT</td><td><code>requests</code> to one peer at a time, 500 ms timeout</td></tr>
+          <tr><td>How copies are stopped</td><td>IDONTWANT after receipt</td><td>A peer drops a queued copy when <code>available</code> shows the attestation</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section id="wire">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>Wire format and parameters</h2>
+      <p>One waggle topic for each attestation subnet. The fields of the waggle <code>ObjectPieces</code> message contain SSZ objects.</p>
+    </div>
+    <div class="cols">
+      <div class="card">
+        <h3>Object</h3>
+        <pre>class PollinateObjectID(Container):
+    committee_index: CommitteeIndex
+    data: AttestationData</pre>
+        <p>One object is the set of attestations of one committee for one <code>AttestationData</code>.</p>
+      </div>
+      <div class="card">
+        <h3>Metadata</h3>
+        <pre>class PollinateMetadata(Container):
+    available: Bitlist[N]
+    requests: List[uint16, N]
+    sync_me: boolean</pre>
+        <p>Bit i of <code>available</code> is set if the node has the attestation of <code>committee[i]</code>. N is <code>MAX_VALIDATORS_PER_COMMITTEE</code>.</p>
+      </div>
+      <div class="card">
+        <h3>Piece</h3>
+        <pre>class PollinatePiece(Container):
+    attester_index: ValidatorIndex
+    signature: XMSSSignature</pre>
+        <p>A piece and the object ID together give one <code>SingleAttestation</code>.</p>
+      </div>
+    </div>
+    <div class="tbl" style="margin-top:22px">
+      <table>
+        <thead><tr><th>Parameter</th><th>Value</th><th>Meaning</th></tr></thead>
+        <tbody>
+          <tr><td class="num">D_PUBLISH</td><td class="num">8</td><td>Peers that get a node's own attestation at once</td></tr>
+          <tr><td class="num">D_FORWARD</td><td class="num">1</td><td>Peers that get a received attestation at once, if no other peer has it</td></tr>
+          <tr><td class="num">MD_TICK, D_MD</td><td class="num">50 ms, 10</td><td>Interval and number of peers for <code>available</code></td></tr>
+          <tr><td class="num">REQUEST_TIMEOUT</td><td class="num">500 ms</td><td>Time after which a request expires and goes to a different peer</td></tr>
+          <tr><td class="num">SYNC_TICK, D_SYNC</td><td class="num">500 ms, 1</td><td>Interval and number of peers for <code>sync_me</code></td></tr>
+          <tr><td class="num">S</td><td class="num">20</td><td>Announce peers of a node</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p style="margin-top:14px;color:var(--muted);font-size:15px">With these values a node spends about 80 KB of metadata each second.</p>
+  </div>
+</section>
+
+<section id="results">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>Results</h2>
+      <p>Shadow simulation. 100 nodes in one subnet: 20 supernodes at 1,024 Mbit/s and 80 home nodes. 2,000 validators, one 2.5 KB attestation each, all sent in one burst. Mean of slots 2 to 7, one run for each bar.</p>
+    </div>
+    <div class="res" id="res"></div>
+    <p class="marknote" style="margin-top:14px">Dashed line on the first bars: the 12 s slot. Dashed line on the byte bars: 500 MB, the minimum to give each node each attestation one time.</p>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <p>Specification: <code>pollinate/pollinate.md</code> in go-waggle. Simulator: eth-slot-sim on Shadow, go-libp2p-pubsub v0.17.1, quic-go v0.60.</p>
+    <p>Limits of the results: one run and one topology for each bar. All nodes are in the subnet and 80% are home nodes.</p>
+  </div>
+</footer>
+
+<script id="sim-core">
+/* Toy model of the Pollinate rules. No DOM. */
+function mulberry(seed) {
+  let s = seed >>> 0;
+  return function () {
+    s = (s + 0x6D2B79F5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function makeSim(seed, opt) {
+  const P = Object.assign({ N: 24, DEG: 6, SUPER: 5, D_MD: 2, D_PUBLISH: 2, D_FORWARD: 1, MD_TICK: 50,
+    TIMEOUT: 500, HOME_RATE: 15, SUPER_RATE: 600, BATCH: 2, DT: 5 }, opt || {});
+  const R = mulberry(seed), N = P.N, K = P.N, DT = P.DT;
+  const pick = (a) => a[Math.floor(R() * a.length)];
+  const peers = Array.from({ length: N }, () => new Set());
+  const link = (a, b) => { peers[a].add(b); peers[b].add(a); };
+  for (let i = 0; i < N; i++) link(i, (i + 1) % N);
+  for (let g = 0; g < 20000; g++) {
+    const c = []; for (let i = 0; i < N; i++) if (peers[i].size < P.DEG) c.push(i);
+    if (c.length < 2) break;
+    const a = pick(c), b = pick(c);
+    if (a !== b && !peers[a].has(b)) link(a, b);
+  }
+  const order = Array.from({ length: N }, (_, i) => i);
+  for (let i = N - 1; i > 0; i--) { const j = Math.floor(R() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
+  const isSuper = Array(N).fill(false); order.slice(0, P.SUPER).forEach((i) => { isSuper[i] = true; });
+  const lat = new Map();
+  const latency = (a, b) => { const k = a < b ? a * 1000 + b : b * 1000 + a; if (!lat.has(k)) lat.set(k, 20 + Math.floor(R() * 26) * 5); return lat.get(k); };
+  const nodes = Array.from({ length: N }, (_, i) => ({
+    id: i, super: isSuper[i], rate: (isSuper[i] ? P.SUPER_RATE : P.HOME_RATE) / 1000,
+    have: Array(K).fill(false), count: 0, doneAt: null, req: Array(K).fill(null),
+    plist: [...peers[i]], peerHas: new Map(), queue: new Map(), queued: new Map(), told: new Map(), lastAnn: new Map(),
+    phase: Math.floor(R() * (P.MD_TICK / DT)) * DT, busyUntil: 0, rr: 0,
+  }));
+  nodes.forEach((n) => n.plist.forEach((p) => {
+    n.peerHas.set(p, Array(K).fill(false)); n.queue.set(p, []); n.queued.set(p, Array(K).fill(false));
+    n.told.set(p, 0); n.lastAnn.set(p, -1 - R());
+  }));
+  let ev = [], now = 0;
+  const stats = { delivered: 0, dup: 0, expired: 0, requests: 0, announces: 0, forwards: 0, dropped: 0 };
+  const at = (t, fn) => ev.push({ t, fn });
+  function enqueue(n, p, k) {
+    if (n.queued.get(p)[k] || n.peerHas.get(p)[k]) return false;
+    n.queued.get(p)[k] = true; n.queue.get(p).push(k); return true;
+  }
+  function request(n, p, ks) {
+    ks.forEach((k) => { const old = n.req[k]; const asked = old ? old.asked : new Set(); asked.add(p); n.req[k] = { peer: p, t: now, asked }; });
+    stats.requests += ks.length;
+    const src = n.id;
+    at(now + latency(src, p), () => {
+      const q = nodes[p];
+      ks.forEach((k) => { if (q.have[k] && !q.queue.get(src).includes(k)) { q.queued.get(src)[k] = true; q.queue.get(src).push(k); } });
+    });
+  }
+  function gotPiece(n, from, k) {
+    n.peerHas.get(from)[k] = true;
+    if (n.have[k]) { stats.dup++; return; }
+    n.have[k] = true; n.count++; n.req[k] = null; stats.delivered++;
+    if (n.count === K) n.doneAt = now;
+    const others = n.plist.filter((p) => p !== from);
+    if (!others.some((p) => n.peerHas.get(p)[k])) {
+      const c = others.slice();
+      for (let i = 0; i < P.D_FORWARD && c.length; i++) {
+        const j = Math.floor(R() * c.length);
+        if (enqueue(n, c[j], k)) stats.forwards++;
+        c.splice(j, 1);
+      }
+    }
+  }
+  function gotAvailable(n, from, av) {
+    const ph = n.peerHas.get(from), want = [];
+    for (let k = 0; k < K; k++) if (av[k]) { ph[k] = true; if (!n.have[k] && !n.req[k]) want.push(k); }
+    const q = n.queue.get(from);
+    if (q.length) { const keep = q.filter((k) => !ph[k]); stats.dropped += q.length - keep.length; n.queue.set(from, keep); }
+    if (want.length) request(n, from, want);
+  }
+  function announce(n) {
+    const c = n.plist.filter((p) => n.told.get(p) < n.count).sort((a, b) => n.lastAnn.get(a) - n.lastAnn.get(b));
+    c.slice(0, P.D_MD).forEach((p) => {
+      n.told.set(p, n.count); n.lastAnn.set(p, now + R() * 0.5); stats.announces++;
+      const snap = n.have.slice(), src = n.id;
+      at(now + latency(src, p), () => gotAvailable(nodes[p], src, snap));
+    });
+  }
+  function expire(n) {
+    for (let k = 0; k < K; k++) {
+      const r = n.req[k];
+      if (!r || now - r.t < P.TIMEOUT) continue;
+      stats.expired++;
+      const c = n.plist.filter((p) => p !== r.peer && n.peerHas.get(p)[k]);
+      const fresh = c.filter((p) => !r.asked.has(p));
+      const pool = fresh.length ? fresh : c;
+      if (pool.length) request(n, pick(pool), [k]); else n.req[k] = null;
+    }
+  }
+  function pump(n) {
+    while (n.busyUntil <= now) {
+      let sent = false;
+      for (let i = 0; i < n.plist.length; i++) {
+        const p = n.plist[(n.rr + i) % n.plist.length], ph = n.peerHas.get(p);
+        let q = n.queue.get(p);
+        if (q.length) { const keep = q.filter((k) => !ph[k]); if (keep.length !== q.length) { stats.dropped += q.length - keep.length; n.queue.set(p, keep); q = keep; } }
+        if (!q.length) continue;
+        const batch = q.splice(0, P.BATCH), src = n.id;
+        n.rr = (n.rr + i + 1) % n.plist.length;
+        n.busyUntil = Math.max(n.busyUntil, now - DT) + batch.length / n.rate;
+        at(n.busyUntil + latency(src, p), () => batch.forEach((k) => gotPiece(nodes[p], src, k)));
+        sent = true; break;
+      }
+      if (!sent) break;
+    }
+  }
+  nodes.forEach((n) => {
+    n.have[n.id] = true; n.count = 1;
+    const c = n.plist.slice();
+    for (let i = 0; i < P.D_PUBLISH && c.length; i++) { const j = Math.floor(R() * c.length); enqueue(n, c[j], n.id); c.splice(j, 1); }
+  });
+  const done = () => nodes.every((n) => n.count === K);
+  function step() {
+    now += DT;
+    const due = ev.filter((e) => e.t <= now).sort((a, b) => a.t - b.t);
+    if (due.length) { ev = ev.filter((e) => e.t > now); due.forEach((e) => e.fn()); }
+    nodes.forEach((n) => { if ((now - n.phase) % P.MD_TICK === 0) announce(n); expire(n); pump(n); });
+    return done();
+  }
+  return { P, N, K, nodes, stats, step, done, time: () => now };
+}
+</script>
+
+<script>
+(function () {
+  'use strict';
+  const NS = 'http://www.w3.org/2000/svg';
+  const $ = (id) => document.getElementById(id);
+  const svgEl = (name, attrs, parent) => {
+    const e = document.createElementNS(NS, name);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (parent) parent.appendChild(e);
+    return e;
+  };
+  const noMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  /* ---------- the rules, one at a time ---------- */
+  const POS = { P: [80, 230], A: [230, 120], B: [230, 340], C: [390, 70], D: [390, 230], E: [390, 390], F: [550, 130], G: [550, 330], H: [690, 230] };
+  const EDGES = ['PA', 'PB', 'PD', 'AC', 'AD', 'BD', 'BE', 'CF', 'DF', 'DG', 'EG', 'FH', 'GH'];
+  const TRAVEL = 1000;
+  const SCENES = [
+    { name: 'Publish', title: 'A node sends its own attestation to a few peers',
+      has: 'P', labels: { P: 'publisher' },
+      ev: [{ t: 300, msg: ['P', 'A', 'piece'] }, { t: 300, msg: ['P', 'B', 'piece'] }],
+      cap: 'P sends its attestation to 2 peers. The recommended value is 8.',
+      body: ['The node picks <code>D_PUBLISH</code> peers and sends its attestation to them. It does not wait for a request.',
+        'The drawing shows 2 peers. The recommended value is 8.'],
+      chips: ['D_PUBLISH = 8'] },
+    { name: 'Forward', title: 'A new attestation moves one more hop without a request',
+      has: 'PAB', labels: { P: 'publisher' },
+      ev: [{ t: 300, msg: ['A', 'C', 'piece'] }, { t: 550, msg: ['B', 'E', 'piece'] }],
+      cap: 'A and B each pass the attestation to one peer that does not have it.',
+      body: ['A and B receive the attestation. Each one checks its other peers. If none of them has the attestation, the node sends it to <code>D_FORWARD</code> peers at once.',
+        'C and E apply the same rule. A node stops when the <code>available</code> set of a different peer shows the attestation. The drawing stops after one hop.'],
+      chips: ['D_FORWARD = 1'] },
+    { name: 'Announce', title: 'Each node tells its peers what it has',
+      has: 'PABCE', labels: {},
+      ev: [{ t: 300, msg: ['A', 'D', 'avail'] }, { t: 550, msg: ['P', 'D', 'avail'] }, { t: 800, msg: ['B', 'D', 'avail'] },
+        { t: 450, msg: ['C', 'F', 'avail'] }, { t: 700, msg: ['E', 'G', 'avail'] }],
+      cap: 'D, F and G learn which peers have the attestation. No attestation data moves.',
+      body: ['Every <code>MD_TICK</code> a node sends its <code>available</code> set to <code>D_MD</code> peers. The set is a bitlist: bit i is set if the node has the attestation of committee member i.',
+        'The node first informs the peers that it informed longest ago. Thus each peer hears from it. It skips a peer that already has the current set.'],
+      chips: ['MD_TICK = 50 ms', 'D_MD = 10'],
+      extra: '<div class="bits" aria-hidden="true">' + '1011001110100110'.split('').map((b) => '<i' + (b === '1' ? ' class="on"' : '') + '></i>').join('') + '</div><span>One bit for each committee member. No hashes, no message IDs.</span>' },
+    { name: 'Request', title: 'A node pulls what it lacks, from one peer',
+      has: 'PABCE', knows: 'DFG', labels: {},
+      ev: [{ t: 300, msg: ['D', 'A', 'req'] }, { t: 500, msg: ['F', 'C', 'req'] }, { t: 700, msg: ['G', 'E', 'req'] }],
+      cap: 'D heard from A, P and B. It asks only A.',
+      body: ['When an <code>available</code> set arrives, the node looks for attestations that it lacks and that have no open request. It requests them from that peer.',
+        'D heard from A first, then from P and B. It asks only A. Thus the attestation comes to D one time, not three times.'],
+      chips: ['one open request for each attestation'],
+      extra: '<span class="mono">requests: [3, 17, 42]</span><span>Committee positions. One message can ask for many attestations.</span>' },
+    { name: 'Send', title: 'The peer sends the requested attestations',
+      has: 'PABCE', asked: 'DFG', labels: {},
+      ev: [{ t: 300, msg: ['A', 'D', 'piece'] }, { t: 500, msg: ['C', 'F', 'piece'] }, { t: 700, msg: ['E', 'G', 'piece'] }],
+      cap: 'Each requested attestation goes to its requester.',
+      body: ['The peer puts the requested attestations in a queue for the requester.',
+        'It sends at most 2 attestations in one message, and it keeps at most 2 messages in the waggle send queue of a peer. The other attestations wait in Pollinate.',
+        'If the requester gets a waiting attestation from a different peer, the node drops its copy.'],
+      chips: ['2 attestations in a message', '2 messages in the send queue'],
+      extra: '<div class="qrow" aria-hidden="true"><span class="qlab">to the peer</span><span class="qmsg"><i></i><i></i></span><span class="qmsg"><i></i><i></i></span><span class="qwait"><i></i><i></i><i></i><i></i><i></i></span></div><span>Solid: in the waggle send queue. Dashed: these wait in Pollinate and can still be dropped.</span>' },
+    { name: 'Timeout', title: 'A slow peer costs 500 ms, then the node asks a different peer',
+      has: 'PABCDEFG', labels: { F: 'home node' },
+      ev: [{ t: 300, msg: ['F', 'H', 'avail'] }, { t: 600, msg: ['G', 'H', 'avail'] },
+        { t: 1700, msg: ['H', 'F', 'req'] }, { t: 2700, label: ['F', 'uplink busy'] },
+        { t: 1700, timer: ['H', 3600, 'REQUEST_TIMEOUT'] }, { t: 5300, label: ['H', 'expired'] },
+        { t: 5500, msg: ['H', 'G', 'req'] }, { t: 6600, msg: ['G', 'H', 'piece'] }, { t: 7600, label: ['H', ''] },
+        { t: 7900, msg: ['H', 'F', 'avail'] }, { t: 8900, label: ['F', 'drops its queued copy'] }],
+      cap: 'H asks F, waits 500 ms, then asks G. F drops its copy when it sees the available set of H.',
+      body: ['H asks F. F is a home node and its uplink is busy.',
+        'A request expires <code>REQUEST_TIMEOUT</code> after the node sent it. H then requests the attestation from G, which also has it.',
+        'There is no cancel message. F drops its queued copy when the next <code>available</code> set of H shows the attestation.'],
+      chips: ['REQUEST_TIMEOUT = 500 ms'] },
+    { name: 'Sync', title: 'A node can ask a peer for all of its sets',
+      has: 'PABCDEFGH', labels: {},
+      ev: [{ t: 300, msg: ['H', 'G', 'sync'] }, { t: 1500, msg: ['G', 'H', 'avail'] }, { t: 2500, label: ['H', 'one set for each object'] }],
+      cap: 'H sends sync_me to G. G answers with its available sets.',
+      body: ['Every <code>SYNC_TICK</code> a node sends <code>sync_me</code> to <code>D_SYNC</code> random peers. The peer answers with its <code>available</code> set for each object that it has.',
+        'This helps a node that hears from too few peers to catch up.'],
+      chips: ['SYNC_TICK = 500 ms', 'D_SYNC = 1'] },
+  ];
+
+  const L = { edges: $('l-edges'), trails: $('l-trails'), nodes: $('l-nodes'), packets: $('l-packets') };
+  const nodeEl = {};
+  EDGES.forEach((e) => { const a = POS[e[0]], b = POS[e[1]]; svgEl('line', { x1: a[0], y1: a[1], x2: b[0], y2: b[1], class: 'edge' }, L.edges); });
+  Object.keys(POS).forEach((id) => {
+    const [x, y] = POS[id];
+    const g = svgEl('g', { class: 'node', transform: 'translate(' + x + ',' + y + ')' }, L.nodes);
+    svgEl('circle', { r: 31, class: 'ring' }, g);
+    const tb = svgEl('circle', { r: 31, class: 'timer-bg', visibility: 'hidden' }, g);
+    const tm = svgEl('circle', { r: 31, class: 'timer', visibility: 'hidden', transform: 'rotate(-90)' }, g);
+    svgEl('circle', { r: 24, class: 'body' }, g);
+    const t = svgEl('text', { class: 'id' }, g); t.textContent = id;
+    const sub = svgEl('text', { class: 'sub', y: 52 }, g);
+    nodeEl[id] = { g, sub, tb, tm };
+  });
+  const CIRC = 2 * Math.PI * 31;
+  const OFF = { piece: 7, avail: 7, req: 15, sync: 15 };
+  function path(from, to, type) {
+    const [x1, y1] = POS[from], [x2, y2] = POS[to];
+    const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy), ux = dx / len, uy = dy / len, off = OFF[type];
+    const nx = -uy * off, ny = ux * off;
+    return [x1 + ux * 36 + nx, y1 + uy * 36 + ny, x2 - ux * 41 + nx, y2 - uy * 41 + ny];
+  }
+  function packetEl(type) {
+    if (type === 'piece') return svgEl('circle', { r: 8, class: 'pk f-piece' }, L.packets);
+    if (type === 'avail') return svgEl('rect', { x: -8, y: -6, width: 16, height: 12, rx: 2.5, class: 'pk f-avail' }, L.packets);
+    if (type === 'req') return svgEl('rect', { x: -6.5, y: -6.5, width: 13, height: 13, class: 'pk f-req' }, L.packets);
+    return svgEl('circle', { r: 6.5, class: 'pk sync' }, L.packets);
+  }
+
+  let cur = 0, raf = 0, run = null;
+  function paintNodes() {
+    Object.keys(POS).forEach((id) => {
+      const n = nodeEl[id];
+      n.g.setAttribute('class', 'node' + (run.has.has(id) ? ' has' : '') + (run.knows.has(id) ? ' knows' : '') + (run.asked.has(id) ? ' asked' : ''));
+      n.sub.textContent = run.labels[id] || '';
+    });
+  }
+  function fire(e, instant) {
+    if (e.msg) {
+      const [from, to, type] = e.msg;
+      if (type === 'req') { run.asked.add(from); run.knows.delete(from); }
+      const p = { from, to, type, start: e.t, pts: path(from, to, type), el: instant ? null : packetEl(type) };
+      if (instant) arrive(p); else run.packets.push(p);
+    } else if (e.label) {
+      run.labels[e.label[0]] = e.label[1];
+    } else if (e.timer) {
+      run.timer = { node: e.timer[0], start: e.t, dur: e.timer[1], text: e.timer[2] };
+      run.labels[e.timer[0]] = e.timer[2];
+    }
+  }
+  function arrive(p) {
+    if (p.el) p.el.remove();
+    svgEl('line', { x1: p.pts[0], y1: p.pts[1], x2: p.pts[2], y2: p.pts[3], class: 'trail ' + p.type, 'marker-end': 'url(#ah-' + p.type + ')' }, L.trails);
+    if (p.type === 'piece') { run.has.add(p.to); run.asked.delete(p.to); run.knows.delete(p.to); }
+    if (p.type === 'avail' && !run.has.has(p.to) && !run.asked.has(p.to)) run.knows.add(p.to);
+  }
+  function paintTimer(elapsed) {
+    Object.values(nodeEl).forEach((n) => { n.tb.setAttribute('visibility', 'hidden'); n.tm.setAttribute('visibility', 'hidden'); });
+    const t = run.timer; if (!t) return;
+    const f = Math.min(1, Math.max(0, (elapsed - t.start) / t.dur));
+    if (f >= 1 || run.has.has(t.node)) return;
+    const n = nodeEl[t.node];
+    n.tb.setAttribute('visibility', 'visible'); n.tm.setAttribute('visibility', 'visible');
+    n.tm.setAttribute('stroke-dasharray', (CIRC * f) + ' ' + CIRC);
+  }
+  function frame(ts) {
+    if (!run.t0) run.t0 = ts;
+    const elapsed = ts - run.t0;
+    while (run.next < run.ev.length && run.ev[run.next].t <= elapsed) fire(run.ev[run.next++], false);
+    run.packets = run.packets.filter((p) => {
+      const f = (elapsed - p.start) / TRAVEL;
+      if (f >= 1) { arrive(p); return false; }
+      const k = f < 0.5 ? 2 * f * f : 1 - Math.pow(-2 * f + 2, 2) / 2;
+      const x = p.pts[0] + (p.pts[2] - p.pts[0]) * k, y = p.pts[1] + (p.pts[3] - p.pts[1]) * k;
+      p.el.setAttribute('transform', 'translate(' + x + ',' + y + ')' + (p.type === 'req' ? ' rotate(45)' : ''));
+      return true;
+    });
+    paintNodes(); paintTimer(elapsed);
+    if (run.next < run.ev.length || run.packets.length || (run.timer && elapsed < run.timer.start + run.timer.dur)) raf = requestAnimationFrame(frame);
+  }
+  function show(i, animate) {
+    cancelAnimationFrame(raf);
+    cur = i;
+    const s = SCENES[i];
+    L.trails.textContent = ''; L.packets.textContent = '';
+    run = { has: new Set(s.has), knows: new Set(s.knows || ''), asked: new Set(s.asked || ''), labels: Object.assign({}, s.labels),
+      ev: s.ev.slice().sort((a, b) => a.t - b.t), next: 0, packets: [], timer: null, t0: 0 };
+    $('tabs').querySelectorAll('button').forEach((b, j) => { if (j === i) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current'); });
+    $('prev').disabled = i === 0; $('next').disabled = i === SCENES.length - 1;
+    $('cap').textContent = s.cap;
+    $('net').setAttribute('aria-label', s.cap);
+    $('note').innerHTML = '<span class="k">Rule ' + (i + 1) + ' of ' + SCENES.length + '</span><h3>' + s.title + '</h3>' +
+      s.body.map((p) => '<p>' + p + '</p>').join('') +
+      '<div class="chips">' + s.chips.map((c) => '<span class="chip">' + c + '</span>').join('') + '</div>' +
+      (s.extra ? '<div class="extra">' + s.extra + '</div>' : '');
+    if (animate && !noMotion) { paintNodes(); paintTimer(0); raf = requestAnimationFrame(frame); }
+    else { run.ev.forEach((e) => fire(e, true)); run.timer = null; paintNodes(); paintTimer(0); }
+  }
+  SCENES.forEach((s, i) => {
+    const li = document.createElement('li'), b = document.createElement('button');
+    b.type = 'button'; b.innerHTML = '<span class="n">' + (i + 1) + '</span>' + s.name;
+    b.addEventListener('click', () => show(i, true));
+    li.appendChild(b); $('tabs').appendChild(li);
+  });
+  $('prev').addEventListener('click', () => { if (cur > 0) show(cur - 1, true); });
+  $('next').addEventListener('click', () => { if (cur < SCENES.length - 1) show(cur + 1, true); });
+  $('replay').addEventListener('click', () => show(cur, true));
+  document.addEventListener('keydown', (e) => {
+    if (e.target.closest && e.target.closest('select, input, textarea')) return;
+    if (e.key === 'ArrowRight' && cur < SCENES.length - 1) { show(cur + 1, true); e.preventDefault(); }
+    if (e.key === 'ArrowLeft' && cur > 0) { show(cur - 1, true); e.preventDefault(); }
+  });
+  show(0, true);
+
+  /* ---------- one slot on a small network ---------- */
+  let seed = 234, sim = null, playing = false, simRaf = 0, last = 0, acc = 0, cells = [], tiles = [], order = [];
+  function build() {
+    sim = makeSim(seed);
+    order = sim.nodes.slice().sort((a, b) => (b.super - a.super) || (a.id - b.id));
+    const wall = $('wall'); wall.textContent = ''; cells = []; tiles = [];
+    order.forEach((n) => {
+      const t = document.createElement('div'); t.className = 'tile' + (n.super ? ' super' : '');
+      const h = document.createElement('header');
+      const a = document.createElement('span'); a.textContent = (n.super ? 'super ' : 'home ') + String(n.id + 1).padStart(2, '0');
+      const b = document.createElement('span'); h.appendChild(a); h.appendChild(b);
+      const c = document.createElement('div'); c.className = 'cells';
+      const row = [];
+      for (let k = 0; k < sim.K; k++) { const i = document.createElement('i'); c.appendChild(i); row.push({ el: i, cls: '' }); }
+      t.appendChild(h); t.appendChild(c); wall.appendChild(t);
+      cells.push(row); tiles.push({ el: t, time: b, done: false });
+    });
+    acc = 0; paintSim();
+  }
+  function paintSim() {
+    let done = 0;
+    order.forEach((n, i) => {
+      const row = cells[i];
+      for (let k = 0; k < sim.K; k++) {
+        const cls = n.have[k] ? (k === n.id ? 'own' : 'have') : (n.req[k] ? 'req' : '');
+        if (row[k].cls !== cls) { row[k].cls = cls; row[k].el.className = cls; }
+      }
+      const isDone = n.count === sim.K;
+      if (isDone) done++;
+      if (tiles[i].done !== isDone) { tiles[i].done = isDone; tiles[i].el.classList.toggle('done', isDone); tiles[i].time.textContent = isDone ? (n.doneAt / 1000).toFixed(2) + ' s' : ''; }
+    });
+    const st = sim.stats;
+    $('s-time').textContent = (sim.time() / 1000).toFixed(2) + ' s';
+    $('s-done').textContent = done + ' / ' + sim.N;
+    $('s-copies').textContent = st.delivered ? ((st.delivered + st.dup) / st.delivered).toFixed(2) : '–';
+    $('s-exp').textContent = st.expired;
+  }
+  function setPlaying(p) {
+    playing = p;
+    $('simplay').textContent = sim.done() ? 'Play again' : (p ? 'Pause' : 'Play');
+    cancelAnimationFrame(simRaf);
+    if (p) { last = 0; simRaf = requestAnimationFrame(simFrame); }
+  }
+  function simFrame(ts) {
+    if (!last) last = ts;
+    acc += Math.min(100, ts - last) * parseFloat($('simspeed').value); last = ts;
+    let fin = false;
+    while (acc >= sim.P.DT && !fin) { acc -= sim.P.DT; fin = sim.step() || sim.time() > 20000; }
+    paintSim();
+    if (fin) setPlaying(false); else simRaf = requestAnimationFrame(simFrame);
+  }
+  $('simplay').addEventListener('click', () => { if (sim.done()) build(); setPlaying(!playing); });
+  $('simreset').addEventListener('click', () => { build(); setPlaying(false); });
+  $('simnew').addEventListener('click', () => { seed = (seed * 31 + 17) % 9973; build(); setPlaying(false); });
+  build();
+
+  /* ---------- results ---------- */
+  const RES = [
+    { name: 'Home nodes at 25 up / 50 down Mbit/s', rows: [['GossipSub D=8', 'd8', 15.10, 10.30, 4235], ['GossipSub D=2', 'd2', 9.31, 6.93, 3067], ['Pollinate', 'pol', 2.15, 1.80, 746]] },
+    { name: 'Home nodes at 50 up / 100 down Mbit/s', rows: [['GossipSub D=8', 'd8', 4.18, 2.91, 3658], ['GossipSub D=2', 'd2', 3.64, 3.05, 2299], ['Pollinate', 'pol', 1.40, 1.07, 639]] },
+  ];
+  const METRICS = [
+    { title: 'Last node has all attestations (s)', col: 2, max: 16, mark: 12, fmt: (v) => v.toFixed(2) },
+    { title: 'Delay, 99th percentile (s)', col: 3, max: 16, mark: null, fmt: (v) => v.toFixed(2) },
+    { title: 'Bytes sent by all nodes in one slot (MB)', col: 4, max: 4500, mark: 500, fmt: (v) => v.toLocaleString('en-US') },
+  ];
+  $('res').innerHTML = RES.map((r) => '<div class="card"><h3>' + r.name + '</h3>' + METRICS.map((m) =>
+    '<div class="metric"><h4>' + m.title + '</h4>' + r.rows.map((row) => {
+      const w = (row[m.col] / m.max * 100).toFixed(2);
+      return '<div class="bar ' + row[1] + '"><span class="lab">' + row[0] + '</span><div class="track">' + (m.mark ? '<span class="mark" style="left:' + (m.mark / m.max * 100).toFixed(2) + '%"></span>' : '') + '<span class="fill" style="width:' + w + '%"></span><span class="val" style="left:' + w + '%">' + m.fmt(row[m.col]) + '</span></div></div>';
+    }).join('') + '</div>').join('') + '</div>').join('');
+})();
+</script>
+</body>
+</html>
