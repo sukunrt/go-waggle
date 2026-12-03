@@ -212,7 +212,7 @@ func (tn *testNet) startPollinate(i int, cfg Config, app *testApp, subscribe boo
 	app.p = pl
 	nd.topic, nd.p, nd.app = tp, pl, app
 	if subscribe {
-		require.NoError(tn.t, tp.Subscribe())
+		require.NoError(tn.t, pl.Subscribe())
 	}
 	tn.wg.Go(func() { app.run(tn.ctx) })
 	pl.Start()

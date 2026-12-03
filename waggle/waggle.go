@@ -433,11 +433,6 @@ func (t *Topic) Unsubscribe() {
 	return
 }
 
-// Subscribed reports whether the node is subscribed to the topic.
-func (t *Topic) Subscribed() bool {
-	return t.subscribed.Load()
-}
-
 const defaultSendQueueSize = 4
 
 func (t *Topic) handleSendStream(p conn.PeerID, s conn.Stream) {

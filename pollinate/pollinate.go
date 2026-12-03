@@ -158,6 +158,9 @@ type Pollinate struct {
 	inboxMu sync.Mutex
 	inbox   []func()
 
+	subMu    sync.Mutex
+	topicSub bool
+
 	statsMu sync.Mutex
 	stats   Stats
 
@@ -168,6 +171,8 @@ type Pollinate struct {
 	dirty    map[*peerState]struct{}
 	expQ     []expiry
 	expTimer *time.Timer
+
+	subscribed bool
 }
 
 type peerState struct {
@@ -267,6 +272,33 @@ func (p *Pollinate) Close() {
 	})
 }
 
+// Subscribe subscribes the node to the topic. Then the node announces, syncs and requests attestations.
+func (p *Pollinate) Subscribe() error {
+	p.subMu.Lock()
+	defer p.subMu.Unlock()
+	if p.topicSub {
+		return nil
+	}
+	if err := p.topic.Subscribe(); err != nil {
+		return err
+	}
+	p.topicSub = true
+	p.post(func() { p.subscribed = true })
+	return nil
+}
+
+// Unsubscribe unsubscribes the node from the topic. The node drops its open requests and keeps its attestations.
+func (p *Pollinate) Unsubscribe() {
+	p.subMu.Lock()
+	defer p.subMu.Unlock()
+	if !p.topicSub {
+		return
+	}
+	p.topicSub = false
+	p.post(p.unsubscribe)
+	p.topic.Unsubscribe()
+}
+
 // Publish sends a local attestation to DPublish peers.
 func (p *Pollinate) Publish(id ObjectID, pos int, piece Piece) {
 	piece.Signature = slices.Clone(piece.Signature)
@@ -318,6 +350,20 @@ func (p *Pollinate) drainInbox() {
 	for _, f := range fs {
 		f()
 	}
+}
+
+func (p *Pollinate) unsubscribe() {
+	p.subscribed = false
+	for _, o := range p.objects {
+		clear(o.reqs)
+	}
+	for _, ps := range p.peers {
+		ps.syncReq = false
+		ps.reqs = posQueue{}
+		ps.ann = annQueue{}
+	}
+	p.expQ = nil
+	p.expTimer.Stop()
 }
 
 func (p *Pollinate) stat(f func(s *Stats)) {
@@ -609,6 +655,9 @@ func (p *Pollinate) handlePieces(ps *peerState, from peer.ID, o *object, pieces 
 func (p *Pollinate) handleAvailable(ps *peerState, o *object, av bitlist) {
 	po := o.peer(ps.id)
 	po.has.or(av)
+	if !p.subscribed {
+		return
+	}
 	queued := false
 	for i, b := range po.has.bits {
 		b &^= o.have.bits[i] | o.validating.bits[i]
@@ -653,6 +702,9 @@ func (p *Pollinate) handleRequests(ps *peerState, o *object, reqs []uint16) {
 }
 
 func (p *Pollinate) queueSyncReply(ps *peerState) {
+	if !p.subscribed {
+		return
+	}
 	for _, o := range p.objects {
 		if o.count > 0 {
 			ps.ann.push(o, true)
@@ -751,7 +803,7 @@ func (p *Pollinate) push(o *object, pos, n int, exclude peer.ID) int {
 }
 
 func (p *Pollinate) rerequest(o *object, pos int, r *request, exclude peer.ID) {
-	if o.have.get(pos) || o.validating.get(pos) {
+	if !p.subscribed || o.have.get(pos) || o.validating.get(pos) {
 		delete(o.reqs, pos)
 		return
 	}
@@ -809,7 +861,7 @@ func (p *Pollinate) pushExpiry(e expiry) {
 }
 
 func (p *Pollinate) announce() {
-	if p.cfg.DMD == 0 || !p.topic.Subscribed() {
+	if p.cfg.DMD == 0 || !p.subscribed {
 		return
 	}
 	var cands []*peerState
@@ -842,7 +894,7 @@ func (p *Pollinate) stale(ps *peerState, o *object) bool {
 }
 
 func (p *Pollinate) sendSync() {
-	if p.cfg.DSync == 0 || !p.topic.Subscribed() {
+	if p.cfg.DSync == 0 || !p.subscribed {
 		return
 	}
 	all := make([]*peerState, 0, len(p.peers))
