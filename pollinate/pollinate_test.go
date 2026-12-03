@@ -264,6 +264,76 @@ func TestSyncLateJoiner(t *testing.T) {
 	})
 }
 
+// TestPublishOnly: a node that is not subscribed sends no available and no sync request. Its attestations arrive.
+func TestPublishOnly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const n = 16
+		tn := newSmallNet(t, 2)
+		cfg := DefaultConfig()
+		id := testObjectID(0)
+		sizes := map[ObjectID]int{id: n}
+		pub := tn.startPollinate(0, cfg, newTestApp(sizes, cfg.SignatureSize, 0, 0), false)
+		sub := tn.startPollinate(1, cfg, newTestApp(sizes, cfg.SignatureSize, time.Millisecond, n), true)
+		tn.connect([][2]int{{0, 1}})
+
+		for pos := range n {
+			pub.publish(id, pos)
+		}
+		waitDone(t, sub.app, 5*time.Second)
+		time.Sleep(2 * cfg.SyncTick)
+		st := pub.p.Stats()
+		require.EqualValues(t, n, st.PiecesPublished)
+		require.Zero(t, st.Sent[KindAvailable].Msgs)
+		require.Zero(t, st.Sent[KindSync].Msgs)
+		require.Zero(t, st.Sent[KindRequests].Msgs)
+	})
+}
+
+// TestUnsubscribe: Unsubscribe drops the open requests. After Subscribe the node requests and gets attestations again.
+func TestUnsubscribe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const n = 16
+		tn := newSmallNet(t, 4)
+		cfg := testConfig()
+		id := testObjectID(0)
+		sizes := map[ObjectID]int{id: n}
+		node := tn.startPollinate(0, cfg, newTestApp(sizes, cfg.SignatureSize, time.Millisecond, n), true)
+		a, b := tn.startRaw(1, true), tn.startRaw(2, true)
+		pub := tn.startPollinate(3, cfg, newTestApp(sizes, cfg.SignatureSize, 0, 0), false)
+		tn.connect([][2]int{{0, 1}, {0, 2}, {3, 0}})
+
+		a.send(t, node, availableMsg(id, allBits(n)))
+		time.Sleep(50 * time.Millisecond)
+		require.Len(t, requested(t, a, id), n)
+		b.send(t, node, availableMsg(id, allBits(n)))
+		time.Sleep(50 * time.Millisecond)
+		require.Empty(t, requested(t, b, id))
+
+		node.p.Unsubscribe()
+		node.p.Unsubscribe()
+		time.Sleep(3 * cfg.RequestTimeout)
+		st := node.p.Stats()
+		require.Zero(t, st.RequestExpiries)
+		require.EqualValues(t, n, st.RequestsSent)
+		require.Empty(t, requested(t, b, id))
+
+		require.NoError(t, node.p.Subscribe())
+		require.NoError(t, node.p.Subscribe())
+		time.Sleep(time.Second)
+		b.send(t, node, availableMsg(id, allBits(n)))
+		time.Sleep(50 * time.Millisecond)
+		require.Len(t, requested(t, b, id), n)
+		for pos := range n {
+			pub.publish(id, pos)
+		}
+		waitDone(t, node.app, 5*time.Second)
+
+		node.p.Close()
+		node.p.Unsubscribe()
+		require.Error(t, node.p.Subscribe())
+	})
+}
+
 // TestMalformedMessages: bad messages from a peer do not stop the node.
 func TestMalformedMessages(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
