@@ -22,13 +22,14 @@ const (
 	maxWorkers       = 50
 )
 
-// ConfigureHost configures the host to plug in its waggle peers to w. It adds a
-// peer when identify shows waggle support and removes the peer when it is no
-// longer connected. It also sends inbound waggle streams to w.
+// ConfigureHost configures the host to plug in its peers to w. It adds a peer
+// when it connects and removes the peer when it is no longer connected. Streams
+// to a peer that does not support waggle fail. It also sends inbound waggle
+// streams to w.
 //
 // stop removes link and newly connected peers are not added to w.
 func ConfigureHost(w *waggle.Waggle, h host.Host) (stop func(), err error) {
-	sub, err := h.EventBus().Subscribe(new(event.EvtPeerIdentificationCompleted))
+	sub, err := h.EventBus().Subscribe(new(event.EvtPeerConnectednessChanged))
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +87,7 @@ func (m *peerManager) loop(sub event.Subscription) {
 			if !ok {
 				return
 			}
-			m.sync(e.(event.EvtPeerIdentificationCompleted).Peer)
+			m.sync(e.(event.EvtPeerConnectednessChanged).Peer)
 		case <-m.signal:
 		}
 	}
@@ -132,7 +133,7 @@ func (m *peerManager) sync(p peer.ID) {
 		return
 	}
 	c := libp2pConn{h: m.host, p: p}
-	isConnected := m.host.Network().Connectedness(p) == network.Connected && m.supports(p)
+	isConnected := m.host.Network().Connectedness(p) == network.Connected
 	if isConnected {
 		if m.added[p] {
 			return
@@ -156,11 +157,6 @@ func (m *peerManager) run(p peer.ID, f func()) {
 		f()
 		m.markDone(p)
 	})
-}
-
-func (m *peerManager) supports(p peer.ID) bool {
-	protos, err := m.host.Peerstore().SupportsProtocols(p, protocolID)
-	return err == nil && len(protos) > 0
 }
 
 // libp2pConn refers to all conns to a peer. The host selects the conn for each stream.
