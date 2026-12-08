@@ -48,7 +48,7 @@ func ConfigureHost(w *waggle.Waggle, h host.Host) (stop func(), err error) {
 	h.Network().Notify(notifiee)
 
 	h.SetStreamHandler(protocolID, func(s network.Stream) {
-		w.HandleInboundStream(s.Conn().RemotePeer(), stream{Stream: s, h: h})
+		w.HandleInboundStream(s.Conn().RemotePeer(), newStream(h, s))
 	})
 
 	m.wg.Go(func() { m.loop(sub) })
@@ -177,7 +177,7 @@ func (c libp2pConn) NewStream() (conn.Stream, error) {
 	if err != nil {
 		return nil, err
 	}
-	return stream{Stream: s, h: c.h}, nil
+	return newStream(c.h, s), nil
 }
 
 func (c libp2pConn) AcceptStream(context.Context) (conn.Stream, error) {
@@ -194,10 +194,14 @@ func (c libp2pConn) CloseWithError(code uint64, _ string) error {
 
 type stream struct {
 	network.Stream
-	h host.Host
+	conn libp2pConn
+}
+
+func newStream(h host.Host, s network.Stream) stream {
+	return stream{Stream: s, conn: libp2pConn{h: h, p: s.Conn().RemotePeer()}}
 }
 
 var _ conn.Stream = stream{}
 
-func (s stream) Conn() conn.Conn            { return libp2pConn{h: s.h, p: s.Stream.Conn().RemotePeer()} }
+func (s stream) Conn() conn.Conn            { return s.conn }
 func (s stream) ResetWithError(code uint64) { s.Stream.ResetWithError(network.StreamErrorCode(code)) }
