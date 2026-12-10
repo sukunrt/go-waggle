@@ -49,7 +49,7 @@ func generateSelfSignedCert(t *testing.T) tls.Certificate {
 	}
 }
 
-func newTestNet(t *testing.T, numNodes int) *testNet {
+func newTestNet(t *testing.T, numNodes int, opts ...Option) *testNet {
 	standardLinkSettings := simnet.NodeBiDiLinkSettings{
 		Downlink: simnet.LinkSettings{BitsPerSecond: 100 * simnet.Mibps},
 		Uplink:   simnet.LinkSettings{BitsPerSecond: 100 * simnet.Mibps},
@@ -79,7 +79,7 @@ func newTestNet(t *testing.T, numNodes int) *testNet {
 			Transport: qt,
 			TestNet:   tn,
 			Listener:  ql,
-			Waggle:    NewWaggle(),
+			Waggle:    NewWaggle(opts...),
 		}
 		tn.nodes[n.P] = n
 		tn.Nodes = append(tn.Nodes, n)

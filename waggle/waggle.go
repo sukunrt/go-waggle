@@ -35,12 +35,23 @@ type Waggle struct {
 	subscribedTopics map[string]*Topic
 	pendingStreams   map[string]map[conn.PeerID]conn.Stream
 	peers            map[conn.PeerID]conn.Conn
+
+	outboundSend bool
+}
+
+// Option configures a Waggle.
+type Option func(*Waggle)
+
+// WithOutboundSendStreams makes the node send on the streams it opens for its subscriptions,
+// and read the streams that peers open.
+func WithOutboundSendStreams() Option {
+	return func(w *Waggle) { w.outboundSend = true }
 }
 
 // NewWaggle returns the waggle object
-func NewWaggle() *Waggle {
+func NewWaggle(opts ...Option) *Waggle {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Waggle{
+	w := &Waggle{
 		ctx:              ctx,
 		cancel:           cancel,
 		topics:           make(map[string]*topicState),
@@ -48,6 +59,10 @@ func NewWaggle() *Waggle {
 		pendingStreams:   make(map[string]map[conn.PeerID]conn.Stream),
 		peers:            make(map[conn.PeerID]conn.Conn),
 	}
+	for _, o := range opts {
+		o(w)
+	}
+	return w
 }
 
 func (w *Waggle) Start() {
@@ -104,22 +119,20 @@ func (w *Waggle) HandleInboundStream(p conn.PeerID, s conn.Stream) (topicID stri
 	w.mx.Lock()
 	defer w.mx.Unlock()
 
+	if w.outboundSend {
+		if t, ok := w.subscribedTopics[topicID]; ok {
+			t.handleReceiveStream(p, s)
+		} else if _, ok := w.topics[topicID]; ok {
+			s.ResetWithError(conn.StreamErrorCodeUndecided)
+		} else {
+			w.parkStream(topicID, p, s)
+		}
+		return topicID, nil
+	}
+
 	t, ok := w.topics[topicID]
 	if !ok {
-		// TODO: Limit the sizes of these maps
-		tm, ok := w.pendingStreams[topicID]
-		if !ok {
-			tm = make(map[conn.PeerID]conn.Stream)
-			w.pendingStreams[topicID] = tm
-		}
-		ss := tm[p]
-		if ss != nil {
-			// multiple streams. reset the earlier stream
-			// note it's not necessary that this is the correct stream to reset
-			// streams may be delivered to us out of order.
-			ss.ResetWithError(conn.StreamErrorCodeUndecided)
-		}
-		tm[p] = s
+		w.parkStream(topicID, p, s)
 	} else {
 		t.Topic.handleSendStream(p, s)
 	}
@@ -127,7 +140,24 @@ func (w *Waggle) HandleInboundStream(p conn.PeerID, s conn.Stream) (topicID stri
 	return topicID, nil
 }
 
-func (w *Waggle) openReceiveStream(c conn.Conn, topicID string) (_ conn.Stream, errorVal error) {
+func (w *Waggle) parkStream(topicID string, p conn.PeerID, s conn.Stream) {
+	// TODO: Limit the sizes of these maps
+	tm, ok := w.pendingStreams[topicID]
+	if !ok {
+		tm = make(map[conn.PeerID]conn.Stream)
+		w.pendingStreams[topicID] = tm
+	}
+	ss := tm[p]
+	if ss != nil {
+		// multiple streams. reset the earlier stream
+		// note it's not necessary that this is the correct stream to reset
+		// streams may be delivered to us out of order.
+		ss.ResetWithError(conn.StreamErrorCodeUndecided)
+	}
+	tm[p] = s
+}
+
+func (w *Waggle) openTopicStream(c conn.Conn, topicID string) (_ conn.Stream, errorVal error) {
 	s, err := c.NewStream()
 	if err != nil {
 		return nil, err
@@ -164,20 +194,30 @@ func (w *Waggle) openReceiveStream(c conn.Conn, topicID string) (_ conn.Stream, 
 	return s, nil
 }
 
-// AddPeer adds a peer to our waggle peer set. It opens receive streams
-// for all subscribed topics in the waggle peer set.
+// AddPeer adds a peer to our waggle peer set. It opens a stream
+// for each subscribed topic.
 func (w *Waggle) AddPeer(p conn.PeerID, c conn.Conn) {
 	// TODO: bound these goroutines
 	w.mx.Lock()
 	w.peers[p] = c
 	var wg sync.WaitGroup
 	for topicID, t := range w.subscribedTopics {
+		if w.outboundSend {
+			done := t.requestOpen(p, c)
+			wg.Go(func() {
+				select {
+				case <-done:
+				case <-t.ctx.Done():
+				}
+			})
+			continue
+		}
 		wg.Add(1)
 		t.wg.Add(1)
 		go func() {
 			defer wg.Done()
 			defer t.wg.Done()
-			s, err := w.openReceiveStream(c, topicID)
+			s, err := w.openTopicStream(c, topicID)
 			if err != nil {
 				// TODO: handle this
 				return
@@ -240,10 +280,12 @@ func (w *Waggle) NewTopic(topicID string, sendQueueSize int, onSendComplete func
 	w.topics[topicID] = &topicState{Topic: t}
 	t.Start()
 
-	for p, s := range w.pendingStreams[topicID] {
-		t.handleSendStream(p, s)
+	if !w.outboundSend {
+		for p, s := range w.pendingStreams[topicID] {
+			t.handleSendStream(p, s)
+		}
+		delete(w.pendingStreams, topicID)
 	}
-	delete(w.pendingStreams, topicID)
 
 	return t, nil
 }
@@ -260,9 +302,19 @@ func (w *Waggle) subscribe(t *Topic) error {
 		return errors.New("topic closed")
 	}
 	w.subscribedTopics[t.TopicID] = t
+	if w.outboundSend {
+		for p, s := range w.pendingStreams[t.TopicID] {
+			t.handleReceiveStream(p, s)
+		}
+		delete(w.pendingStreams, t.TopicID)
+	}
 	for p, c := range w.peers {
+		if w.outboundSend {
+			t.requestOpen(p, c)
+			continue
+		}
 		ts.Wg.Go(func() {
-			s, err := w.openReceiveStream(c, t.TopicID)
+			s, err := w.openTopicStream(c, t.TopicID)
 			if err != nil {
 				// TODO: handle this
 				return
@@ -317,6 +369,7 @@ type unsubscribeRequest struct {
 type peerDisconnected struct {
 	P    conn.PeerID
 	Conn conn.Conn
+	Done chan struct{}
 }
 
 type peerCapacityRequest struct {
@@ -327,6 +380,35 @@ type peerCapacityRequest struct {
 type peerCapacityResponse struct {
 	Capacity int
 	Found    bool
+}
+
+type openStreamRequest struct {
+	P    conn.PeerID
+	Conn conn.Conn
+	Done chan struct{}
+}
+
+type openedStream struct {
+	P      conn.PeerID
+	Open   *pendingOpen
+	Stream conn.Stream
+	Done   chan struct{}
+}
+
+type pendingOpen struct {
+	conn  conn.Conn
+	retry bool // a stream from the peer arrived during the open
+}
+
+// receiver is a stream that the node reads, and the cancel func of its reader.
+type receiver struct {
+	conn.Stream
+	cancel context.CancelFunc
+}
+
+func (r receiver) close() {
+	r.cancel()
+	r.ResetWithError(conn.StreamErrorCodeUndecided)
 }
 
 var (
@@ -354,7 +436,7 @@ type Topic struct {
 
 	incomingMessages chan incomingMessage
 	receiveStreamsCh chan receiveStream
-	receiveStreams   map[conn.PeerID]conn.Stream
+	receiveStreams   map[conn.PeerID]receiver
 	senderComplete   chan *streamSender
 	onSendComplete   func(ctx context.Context, p conn.PeerID)
 	sendQueueSize    int
@@ -365,6 +447,11 @@ type Topic struct {
 
 	streamSenderCh chan *streamSender
 	streamSenders  map[conn.PeerID]*streamSender
+
+	openStreamCh   chan openStreamRequest
+	openedStreamCh chan openedStream
+	opening        map[conn.PeerID]*pendingOpen
+	receiveDoneCh  chan receiveStream
 }
 
 func newTopic(ctx context.Context, w *Waggle, topicID string, sendQueueSize int, onSendComplete func(ctx context.Context, p conn.PeerID)) *Topic {
@@ -378,7 +465,7 @@ func newTopic(ctx context.Context, w *Waggle, topicID string, sendQueueSize int,
 		peerDisconnectCh:    make(chan peerDisconnected, 1),
 		incomingMessages:    make(chan incomingMessage, 32),
 		receiveStreamsCh:    make(chan receiveStream, 16),
-		receiveStreams:      map[conn.PeerID]conn.Stream{},
+		receiveStreams:      map[conn.PeerID]receiver{},
 		senderComplete:      make(chan *streamSender, 8),
 		onSendComplete:      onSendComplete,
 		sendQueueSize:       sendQueueSize,
@@ -387,6 +474,10 @@ func newTopic(ctx context.Context, w *Waggle, topicID string, sendQueueSize int,
 		sendMessageReq:      make(chan sendMessageRequest, 4),
 		streamSenderCh:      make(chan *streamSender, 8),
 		streamSenders:       map[conn.PeerID]*streamSender{},
+		openStreamCh:        make(chan openStreamRequest),
+		openedStreamCh:      make(chan openedStream),
+		opening:             map[conn.PeerID]*pendingOpen{},
+		receiveDoneCh:       make(chan receiveStream, 4),
 	}
 
 }
@@ -447,16 +538,32 @@ func (t *Topic) handleSendStream(p conn.PeerID, s conn.Stream) {
 	}
 
 	select {
-	case t.streamSenderCh <- &streamSender{
+	case t.streamSenderCh <- t.newStreamSender(p, s):
+	case <-t.ctx.Done():
+		s.ResetWithError(conn.StreamErrorCodeUndecided)
+	}
+}
+
+func (t *Topic) newStreamSender(p conn.PeerID, s conn.Stream) *streamSender {
+	return &streamSender{
 		P:              p,
 		Stream:         s,
 		CompleteCh:     t.senderComplete,
 		OnSendComplete: t.onSendComplete,
 		msgs:           make(chan *pb.ObjectPieces, t.sendQueueSize+4),
-	}:
-	case <-t.ctx.Done():
-		s.ResetWithError(conn.StreamErrorCodeUndecided)
 	}
+}
+
+// requestOpen asks the loop to open a send stream to p on c. The caller holds Waggle.mx, so requests keep the
+// order of registrations. The returned channel closes when the loop is done with the request.
+func (t *Topic) requestOpen(p conn.PeerID, c conn.Conn) chan struct{} {
+	req := openStreamRequest{P: p, Conn: c, Done: make(chan struct{})}
+	select {
+	case t.openStreamCh <- req:
+	case <-t.ctx.Done():
+		close(req.Done)
+	}
+	return req.Done
 }
 
 func (t *Topic) handleReceiveStream(p conn.PeerID, s conn.Stream) {
@@ -482,13 +589,24 @@ func (t *Topic) DisconnectPeer(p conn.PeerID, c conn.Conn) {
 		return
 	}
 
-	select {
-	case t.peerDisconnectCh <- peerDisconnected{
+	pd := peerDisconnected{
 		P:    p,
 		Conn: c,
-	}:
+	}
+	if t.w.outboundSend {
+		// A later open request must find the disconnect done.
+		pd.Done = make(chan struct{})
+	}
+	select {
+	case t.peerDisconnectCh <- pd:
 	case <-t.ctx.Done():
 		return
+	}
+	if pd.Done != nil {
+		select {
+		case <-pd.Done:
+		case <-t.ctx.Done():
+		}
 	}
 }
 
@@ -553,8 +671,8 @@ func (t *Topic) ReceiveMessage() (conn.PeerID, *pb.ObjectPieces) {
 }
 
 func (t *Topic) cancelReceiveStreams() {
-	for _, s := range t.receiveStreams {
-		s.ResetWithError(conn.StreamErrorCodeUndecided)
+	for _, r := range t.receiveStreams {
+		r.close()
 	}
 	clear(t.receiveStreams)
 }
@@ -575,6 +693,7 @@ func (t *Topic) loop() {
 		case <-t.ctx.Done():
 			t.cancelReceiveStreams()
 			t.cancelSendStreams()
+			clear(t.opening)
 			go func() {
 				t.workerWg.Wait()
 				workerDone <- struct{}{}
@@ -583,6 +702,10 @@ func (t *Topic) loop() {
 			return
 		case ch := <-t.unsubscribeCh:
 			t.cancelReceiveStreams()
+			if t.w.outboundSend {
+				t.cancelSendStreams()
+				clear(t.opening)
+			}
 			close(ch.Done)
 		case rs := <-t.receiveStreamsCh:
 			t.handleReceiveStreamLoop(rs)
@@ -610,7 +733,97 @@ func (t *Topic) loop() {
 
 		case pd := <-t.peerDisconnectCh:
 			t.disconnectPeer(pd.P, pd.Conn)
+			if pd.Done != nil {
+				close(pd.Done)
+			}
+
+		case req := <-t.openStreamCh:
+			t.startOpen(req.P, req.Conn, req.Done)
+		case os := <-t.openedStreamCh:
+			t.handleOpenedStream(os)
+		case rs := <-t.receiveDoneCh:
+			t.handleReceiveDone(rs)
 		}
+	}
+}
+
+func (t *Topic) startOpen(p conn.PeerID, c conn.Conn, done chan struct{}) {
+	ss, ok := t.streamSenders[p]
+	o := t.opening[p]
+	if ok && ss.Stream.Conn() == c && o != nil && o.conn != c {
+		// Only registrations reach here with a send stream installed. The latest one keeps it.
+		delete(t.opening, p)
+		o = nil
+	}
+	if !t.subscribed.Load() || (o != nil && o.conn == c) || (ok && ss.Stream.Conn() == c) {
+		if done != nil {
+			close(done)
+		}
+		return
+	}
+	o = &pendingOpen{conn: c}
+	t.opening[p] = o
+	t.workerWg.Go(func() {
+		s, err := t.w.openTopicStream(c, t.TopicID)
+		if err != nil {
+			s = nil
+		}
+		select {
+		case t.openedStreamCh <- openedStream{P: p, Open: o, Stream: s, Done: done}:
+		case <-t.ctx.Done():
+			if s != nil {
+				s.ResetWithError(conn.StreamErrorCodeUndecided)
+			}
+		}
+	})
+}
+
+// reopen marks the open in flight to p for one more try, or opens a send stream to p on c if the node has
+// neither an open nor a send stream.
+func (t *Topic) reopen(p conn.PeerID, c conn.Conn) {
+	if o := t.opening[p]; o != nil {
+		o.retry = true
+		return
+	}
+	if _, ok := t.streamSenders[p]; !ok {
+		t.startOpen(p, c, nil)
+	}
+}
+
+func (t *Topic) handleOpenedStream(os openedStream) {
+	if os.Done != nil {
+		defer close(os.Done)
+	}
+	if t.opening[os.P] != os.Open {
+		// A newer open or a disconnect replaced this open.
+		if os.Stream != nil {
+			os.Stream.ResetWithError(conn.StreamErrorCodeUndecided)
+		}
+		return
+	}
+	delete(t.opening, os.P)
+	if os.Stream == nil {
+		// An installed send stream keeps its renew, so a stream of the peer doesn't move it.
+		if _, ok := t.streamSenders[os.P]; ok {
+			return
+		}
+		if r, ok := t.receiveStreams[os.P]; ok && os.Open.retry {
+			t.startOpen(os.P, r.Conn(), nil)
+		}
+		return
+	}
+	if !t.subscribed.Load() {
+		os.Stream.ResetWithError(conn.StreamErrorCodeUndecided)
+		return
+	}
+	ss := t.newStreamSender(os.P, os.Stream)
+	ss.renew = os.Open.retry
+	t.handleStreamSender(ss)
+}
+
+func (t *Topic) handleReceiveDone(rs receiveStream) {
+	if t.receiveStreams[rs.P].Stream == rs.Stream {
+		delete(t.receiveStreams, rs.P)
 	}
 }
 
@@ -620,13 +833,17 @@ func (t *Topic) disconnectPeer(p conn.PeerID, c conn.Conn) {
 		if ss.Stream.Conn() == c {
 			ss.Cancel()
 			ss.Stream.ResetWithError(conn.StreamErrorCodeUndecided)
+			delete(t.streamSenders, p)
 		}
 	}
-	rs, ok := t.receiveStreams[p]
+	r, ok := t.receiveStreams[p]
 	if ok {
-		if rs.Conn() == c {
-			rs.ResetWithError(conn.StreamErrorCodeUndecided)
+		if r.Conn() == c {
+			r.close()
 		}
+	}
+	if o := t.opening[p]; o != nil && o.conn == c {
+		delete(t.opening, p)
 	}
 }
 
@@ -645,6 +862,10 @@ func (t *Topic) handleSenderComplete(ss *streamSender) {
 	// only delete if we've not overwritten the map entry and dropped the reference
 	if t.streamSenders[ss.P] == ss {
 		delete(t.streamSenders, ss.P)
+		// A stream that the peer opened while ss was open asks for a new send stream.
+		if r, ok := t.receiveStreams[ss.P]; ok && ss.renew {
+			t.reopen(ss.P, r.Conn())
+		}
 	}
 }
 
@@ -658,18 +879,38 @@ func (t *Topic) handleStreamSender(ss *streamSender) {
 	ss.free.Store(int32(t.sendQueueSize))
 	t.streamSenders[ss.P] = ss
 	t.workerWg.Go(ss.sendLoop)
+	if t.w.outboundSend {
+		// The peer writes nothing on this stream. A read returns when it resets the stream or writes on it.
+		t.workerWg.Go(func() {
+			if _, err := io.ReadFull(ss.Stream, make([]byte, 1)); !errors.Is(err, io.EOF) {
+				ss.Cancel()
+			}
+		})
+	}
 }
 
 func (t *Topic) handleReceiveStreamLoop(rs receiveStream) {
 	if !t.subscribed.Load() {
 		rs.Stream.ResetWithError(conn.StreamErrorCodeUndecided)
 	} else {
-		ss, ok := t.receiveStreams[rs.P]
+		r, ok := t.receiveStreams[rs.P]
 		if ok {
-			ss.ResetWithError(conn.StreamErrorCodeUndecided)
+			r.close()
 		}
-		t.receiveStreams[rs.P] = rs.Stream
-		t.workerWg.Go(func() { t.recvLoop(rs.P, rs.Stream) })
+		ctx, cancel := context.WithCancel(t.ctx)
+		t.receiveStreams[rs.P] = receiver{Stream: rs.Stream, cancel: cancel}
+		t.workerWg.Go(func() {
+			defer cancel()
+			t.recvLoop(ctx, rs.P, rs.Stream)
+		})
+		if t.w.outboundSend {
+			// The installed send stream and the open in flight both note the stream, since either can be the
+			// one that stays.
+			if ss, ok := t.streamSenders[rs.P]; ok {
+				ss.renew = true
+			}
+			t.reopen(rs.P, rs.Stream.Conn())
+		}
 	}
 }
 
@@ -683,6 +924,11 @@ func (t *Topic) drainTillComplete(done chan struct{}) {
 		case <-t.peerDisconnectCh:
 		case <-t.senderComplete:
 		case <-t.sendMessageReq:
+		case req := <-t.openStreamCh:
+			close(req.Done)
+		case os := <-t.openedStreamCh:
+			t.drainOpenedStream(os)
+		case <-t.receiveDoneCh:
 		case <-done:
 			for {
 				select {
@@ -693,12 +939,26 @@ func (t *Topic) drainTillComplete(done chan struct{}) {
 				case <-t.peerDisconnectCh:
 				case <-t.senderComplete:
 				case <-t.sendMessageReq:
+				case req := <-t.openStreamCh:
+					close(req.Done)
+				case os := <-t.openedStreamCh:
+					t.drainOpenedStream(os)
+				case <-t.receiveDoneCh:
 				default:
 					return
 
 				}
 			}
 		}
+	}
+}
+
+func (t *Topic) drainOpenedStream(os openedStream) {
+	if os.Stream != nil {
+		os.Stream.ResetWithError(conn.StreamErrorCodeUndecided)
+	}
+	if os.Done != nil {
+		close(os.Done)
 	}
 }
 
@@ -724,6 +984,7 @@ type streamSender struct {
 	Cancel         context.CancelFunc
 	msgs           chan *pb.ObjectPieces
 	free           atomic.Int32
+	renew          bool
 }
 
 func (s *streamSender) sendMessage(m *pb.ObjectPieces) {
@@ -774,8 +1035,16 @@ func (s *streamSender) sendLoop() {
 	}
 }
 
-func (t *Topic) recvLoop(p conn.PeerID, s conn.Stream) {
+func (t *Topic) recvLoop(ctx context.Context, p conn.PeerID, s conn.Stream) {
 	defer s.ResetWithError(conn.StreamErrorCodeUndecided)
+	if t.w.outboundSend {
+		defer func() {
+			select {
+			case t.receiveDoneCh <- receiveStream{P: p, Stream: s}:
+			case <-t.ctx.Done():
+			}
+		}()
+	}
 
 	buf := make([]byte, maxMessageLength)
 	br := &byteReader{r: s}
@@ -801,7 +1070,7 @@ func (t *Topic) recvLoop(p conn.PeerID, s conn.Stream) {
 			P:       p,
 			Message: msg,
 		}:
-		case <-t.ctx.Done():
+		case <-ctx.Done():
 			return
 		}
 	}
